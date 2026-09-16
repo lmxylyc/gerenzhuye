@@ -1234,39 +1234,79 @@
       res.textContent = "> 请输入写作口令（用于加密令牌）。";
       return;
     }
-    if (newToken && pass) {
+
+    /* 统一在此提交配置（口令处理完成后调用） */
+    var doWrite = function () {
+      siteConfig.setupKey = $("#c-key").value.trim();
+      cfg.repo = cleanStr($("#c-repo").value) || DEFAULTS.repo;
+      cfg.path = (cleanStr($("#c-path").value) || DEFAULTS.path).replace(/\/+$/, "");
+      saveMeta();
+      var configJson = JSON.stringify({
+        version: 1,
+        site: siteConfig.site,
+        setupKey: siteConfig.setupKey,
+        token: siteConfig.token,
+        tokenEnc: siteConfig.tokenEnc
+      }, null, 2);
+      putFile(cfg.path + "/" + CONFIG_FILE, configJson, null, "chore(gl-universe): 更新站点配置 by " + auth.u).then(function () {
+        res.className = "s-result ok";
+        res.textContent = "> 配置已保存并提交到 GitHub ✓";
+        toast("配置已保存");
+      }).catch(function (e) {
+        res.className = "s-result err";
+        res.textContent = "> 保存失败: " + (e.message || e);
+        toast("配置保存失败", true);
+      });
+    };
+
+    if (newToken) {
+      /* 换了新令牌: 直接用新口令加密 */
       siteConfig.tokenEnc = encryptToken(newToken, pass);
       siteConfig.token = "";
       cfg.token = newToken;
       setPass(pass);
-    } else if (pass) {
-      /* 仅更新口令: 重新加密现有令牌 */
-      if (siteConfig.tokenEnc && cfg.token) {
+      doWrite();
+      return;
+    }
+
+    if (pass) {
+      /* 仅更新写作口令: 必须先能解开现有令牌, 否则静默不生效(曾导致作者拿到错误口令) */
+      var t = decryptToken(siteConfig.tokenEnc, pass);
+      if (isValidToken(t)) {
+        /* 栏内口令与当前令牌匹配: 原样重加密(结果不变, 无副作用) */
+        siteConfig.tokenEnc = encryptToken(t, pass);
+        cfg.token = t;
+        setPass(pass);
+        doWrite();
+        return;
+      }
+      if (cfg.token && isValidToken(cfg.token)) {
+        /* 本会话已解锁令牌: 用新口令重新加密 */
         siteConfig.tokenEnc = encryptToken(cfg.token, pass);
         setPass(pass);
+        doWrite();
+        return;
       }
+      /* 会话未解锁且新口令解不开现有令牌: 必须索取当前口令 */
+      modal("当前写作口令", "修改写作口令需要用【当前】口令解锁令牌（与作者保存内容时使用的口令相同）。请输入当前口令：", "确定", function (old) {
+        var t0 = old ? decryptToken(siteConfig.tokenEnc, old) : "";
+        if (!isValidToken(t0)) {
+          res.className = "s-result err";
+          res.textContent = "> 当前口令不正确，未修改写作口令。若已忘记口令，请在 GitHub 重新生成令牌，再在「写入令牌」栏填入新令牌并连同新口令一起保存。";
+          return;
+        }
+        siteConfig.tokenEnc = encryptToken(t0, pass);
+        cfg.token = t0;
+        setPass(pass);
+        res.className = "s-result";
+        res.textContent = "> 写作口令已更新，正在提交配置 ...";
+        doWrite();
+      }, false, true);
+      return;
     }
-    siteConfig.setupKey = $("#c-key").value.trim();
-    cfg.repo = cleanStr($("#c-repo").value) || DEFAULTS.repo;
-    cfg.path = (cleanStr($("#c-path").value) || DEFAULTS.path).replace(/\/+$/, "");
-    saveMeta();
 
-    var configJson = JSON.stringify({
-      version: 1,
-      site: siteConfig.site,
-      setupKey: siteConfig.setupKey,
-      token: siteConfig.token,
-      tokenEnc: siteConfig.tokenEnc
-    }, null, 2);
-    putFile(cfg.path + "/" + CONFIG_FILE, configJson, null, "chore(gl-universe): 更新站点配置 by " + auth.u).then(function () {
-      res.className = "s-result ok";
-      res.textContent = "> 配置已保存并提交到 GitHub ✓";
-      toast("配置已保存");
-    }).catch(function (e) {
-      res.className = "s-result err";
-      res.textContent = "> 保存失败: " + (e.message || e);
-      toast("配置保存失败", true);
-    });
+    /* 未动口令: 直接保存其余配置 */
+    doWrite();
   }
 
   /* ---------------- 我的资料 ---------------- */
