@@ -230,6 +230,9 @@
             return r.json().then(function (j) {
               var e = new Error((j && j.message) || ("HTTP " + r.status));
               e.status = r.status;
+              if (r.status === 401 || r.status === 403 || r.status === 404) {
+                e.hint = "令牌无效或权限不足：GitHub 令牌需拥有 Contents: Read and write 与 Actions: Read and write 权限，且未被过期/吊销。请站长在 管理后台 → 系统配置 更新写入令牌。";
+              }
               throw e;
             });
           }
@@ -259,7 +262,7 @@
           if (run.id !== adopted.id) { setTimeout(poll, 3000); return; }
           if (run.status === "completed") {
             if (run.conclusion === "success") resolve(run);
-            else reject(new Error("发布失败: " + (run.conclusion || "unknown")));
+            else reject(new Error("发布失败(" + (run.conclusion || "unknown") + ")。请站长查看工作流日志: https://github.com/" + cfg.repo + "/actions/runs/" + run.id + "（常见原因：仓库 GL_DEPLOY_TOKEN secret 未配置/已失效，或推送被拒）"));
           } else {
             setTimeout(poll, 3000);
           }
@@ -369,7 +372,7 @@
       } catch (e) { /* 口令无效则重试输入 */ }
     }
     return new Promise(function (resolve, reject) {
-      modal("写作口令", "令牌已加密。请输入写作口令以启用保存功能：", "解锁", function (val) {
+      modal("写作口令", "令牌已加密。请输入站长提供的【写作口令】以继续（注册 / 保存内容通用，本机只需输入一次）：", "解锁", function (val) {
         if (!val) { reject(new Error("未输入口令")); return; }
         try {
           var t = decryptToken(siteConfig.tokenEnc, val);
@@ -528,7 +531,22 @@
         $("#a-p").focus();
       }
     }).catch(function (e) {
-      authError("注册失败: " + (e.message || e) + "\n> 提示: 站点写入令牌未配置或无效时无法注册，请联系站长。");
+      var m = (e && e.message ? String(e.message) : String(e || "未知错误"));
+      var hint;
+      if (e && e.hint) {
+        hint = "\n> " + e.hint;
+      } else if (/口令|未输入|Unlock/i.test(m)) {
+        hint = "\n> 注册需要写入权限：请输入站长提供的【写作口令】（与作者保存内容时输入的同一口令）。不确定口令时请联系站长。";
+      } else if (e.status === 401 || /令牌无效|Bad credentials/i.test(m)) {
+        hint = "\n> GitHub 令牌已失效（可能已过期或被吊销）。请站长在 管理后台 → 系统配置 填入新令牌并保存。";
+      } else if (e.status === 403 || /权限不足|not accessible|Resource not accessible/i.test(m)) {
+        hint = "\n> 令牌权限不足：请在 GitHub 确认令牌勾选了 Contents: Read and write 与 Actions: Read and write，且未被限流。";
+      } else if (/Failed to fetch|NetworkError|无法连接|发布超时|超时|network|api\.github\.com/i.test(m)) {
+        hint = "\n> 该设备网络无法连接 GitHub API（api.github.com）。请检查网络 / 代理后重试。";
+      } else {
+        hint = "\n> 站点写入令牌未配置或无效时无法注册，请联系站长（可让站长查看 GitHub Actions 日志定位原因）。";
+      }
+      authError("注册失败: " + m + hint);
     });
   }
 
