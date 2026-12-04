@@ -1097,7 +1097,13 @@
       showView("list");
       loadList(false);
     }).catch(function (e) {
-      toast("保存失败: " + (e.message || e), true);
+      var m = e && e.message ? String(e.message) : String(e || "");
+      var hint = writeErrorHint(e);
+      if (hint) {
+        modal("保存失败", esc(m) + "<br>" + esc(hint), "知道了", null, false);
+        return;
+      }
+      toast("保存失败: " + m, true);
     });
   }
 
@@ -1281,12 +1287,30 @@
     updatePassStatus();
   }
 
+  /* 把写入失败的原因翻译成可执行的下一步(尤其 Bad credentials = 令牌失效) */
+  function writeErrorHint(e) {
+    var m = e && e.message ? String(e.message) : String(e || "");
+    var st = e && e.status;
+    if (st === 401 || /Bad credentials|令牌无效/i.test(m)) {
+      return "\n> 写入令牌已失效（GitHub 返回 Bad credentials：令牌过期或被吊销）。\n> 修复：GitHub → Settings → Developer settings → Personal access tokens 生成新令牌（经典令牌勾选 repo + workflow；Fine-grained 勾选本站仓库 + Contents/Actions 读写）→ 到 管理后台 → 系统配置 粘贴到「写入令牌」栏、填写作口令 → 点【验证令牌与口令】→ 保存配置。";
+    }
+    if (st === 403 || /Resource not accessible|权限不足|not accessible/i.test(m)) {
+      return "\n> 令牌权限不足：需 Contents: Read and write 与 Actions: Read and write（经典令牌勾 repo + workflow）。";
+    }
+    if (/发布超时|Failed to fetch|network|timeout|超时/i.test(m)) {
+      return "\n> 网络问题：该设备连不上 api.github.com 或等不到工作流结果，换网络/代理后重试。";
+    }
+    if (/发布失败/.test(m)) {
+      return "\n> 工作流失败：去 GitHub Actions 看日志，常见原因是 GL_DEPLOY_TOKEN secret 未配置或已失效。";
+    }
+    return "";
+  }
+
   function saveConfig() {
     var res = $("#c-result");
     siteConfig.site.name = $("#c-name").value.trim() || "GL 层群宇宙";
     siteConfig.site.allowRegister = $("#c-reg").checked;
-    var newToken = $("#c-token").value.trim();
-    var pass = normPass($("#c-pass").value);
+    var newToken = $("#c-token").value.trim();    var pass = normPass($("#c-pass").value);
     if (newToken && !pass) pass = normPass(getPass() || "");
     if (newToken && !pass) {
       res.className = "s-result err";
@@ -1313,8 +1337,9 @@
         toast("配置已保存");
         updatePassStatus();
       }).catch(function (e) {
+        var m = e && e.message ? String(e.message) : String(e || "");
         res.className = "s-result err";
-        res.textContent = "> 保存失败: " + (e.message || e);
+        res.textContent = "> 保存失败: " + m + writeErrorHint(e);
         toast("配置保存失败", true);
       });
     };
@@ -1478,8 +1503,9 @@
       res.textContent = "> 资料已更新 ✓";
       toast("资料已更新");
     }).catch(function (e) {
+      var m = e && e.message ? String(e.message) : String(e || "");
       res.className = "s-result err";
-      res.textContent = "> 保存失败: " + (e.message || e);
+      res.textContent = "> 保存失败: " + m + writeErrorHint(e);
     });
   }
 
