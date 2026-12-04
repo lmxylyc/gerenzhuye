@@ -1,0 +1,10 @@
+{
+  "id": "GL-TEST-000",
+  "title": "写入自检",
+  "category": "其他",
+  "tags": [],
+  "author": "selftest",
+  "date": "2026-12-04",
+  "fields": [],
+  "body": "由自动自检写入, 随后删除"
+}
