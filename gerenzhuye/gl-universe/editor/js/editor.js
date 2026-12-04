@@ -171,7 +171,10 @@
       rel = "../" + last + "/" + path.slice(cfg.path.length + 1);
     }
     if (rel) {
-      return safeFetch(rel, { cache: "no-store" }).then(function (r) {
+      /* 加时间戳参数: 每次都是新 URL, 绕开 CDN/浏览器对 content/*.json 的缓存,
+         避免某台设备拿到旧的 site-config.json(旧密文 → 正确口令也解不开) */
+      var bust = rel + (rel.indexOf("?") >= 0 ? "&" : "?") + "_t=" + Date.now();
+      return safeFetch(bust, { cache: "no-store" }).then(function (r) {
         if (r.ok) return r.text().then(function (t) {
           /* 防 CDN 软404(HTTP 200 返回 HTML): users.json/site-config.json 必须是 JSON,
              否则视为失败, 走 raw 回退, 避免账号列表被静默置空导致永远登录失败 */
@@ -192,7 +195,7 @@
     if (!cfg.repo || typeof cfg.repo !== "string") {
       return Promise.reject(new Error("仓库配置无效，请检查 config.js 中的 repo 设置"));
     }
-    return safeFetch("https://raw.githubusercontent.com/" + cfg.repo + "/HEAD/" + encPath(path), { cache: "no-store" })
+    return safeFetch("https://raw.githubusercontent.com/" + cfg.repo + "/HEAD/" + encPath(path) + "?_t=" + Date.now(), { cache: "no-store" })
       .then(function (r) {
         if (r.status === 404) { var e = new Error("404"); e.status = 404; throw e; }
         if (!r.ok) throw new Error("HTTP " + r.status);
@@ -412,13 +415,26 @@
     return new Promise(function (resolve, reject) {
       modal("写作口令", "令牌已加密。请输入站长提供的【写作口令】以继续（注册 / 保存内容通用，本机只需输入一次）。<br><span class=\"dim\">口令区分大小写；建议直接粘贴，空格与全角字符会自动纠正。忘记口令请联系站长。</span>", "解锁", function (val) {
         var hit2 = val ? tryUnlock(siteConfig.tokenEnc, val) : null;
-        if (!hit2) { reject(new Error("口令错误")); return; }
-        cfg.token = hit2.token;
-        if (!setPass(hit2.pass)) {
-          /* localStorage 被禁(例如在 iframe 内被当作第三方存储限制): 本次可用, 但下次会再问 */
-          toast("本设备无法记住口令，下次还需再输入（建议直接打开创作端口原网址）", true);
+        if (hit2) {
+          cfg.token = hit2.token;
+          if (!setPass(hit2.pass)) {
+            /* localStorage 被禁(例如在 iframe 内被当作第三方存储限制): 本次可用, 但下次会再问 */
+            toast("本设备无法记住口令，下次还需再输入（建议直接打开创作端口原网址）", true);
+          }
+          resolve(hit2.token);
+          return;
         }
-        resolve(hit2.token);
+        if (!val) { reject(new Error("未输入口令")); return; }
+        /* 某台设备可能仍拿着旧的 site-config.json(旧密文): 强制拉一次最新配置再试一遍 */
+        loadConfig().then(function () {
+          var hit3 = tryUnlock(siteConfig.tokenEnc, val);
+          if (!hit3) throw new Error("口令错误");
+          cfg.token = hit3.token;
+          if (!setPass(hit3.pass)) toast("本设备无法记住口令，下次还需再输入", true);
+          resolve(hit3.token);
+        }).catch(function () {
+          reject(new Error("口令错误"));
+        });
       }, false, true, "text");
     });
   }
