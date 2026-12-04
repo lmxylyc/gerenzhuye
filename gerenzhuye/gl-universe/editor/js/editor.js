@@ -61,6 +61,16 @@
     var d = new Date();
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   }
+
+  /* 写作口令规整: 去首尾空白 + 全角转半角。
+     手机上中文输入法常打出全角字母/数字(如 ｇｌ－２０２６)、复制时常带空格,
+     这些都会让解密失败却只报「口令错误」——这是其他设备注册/保存失败最常见的原因 */
+  function normPass(s) {
+    var t = String(s == null ? "" : s).replace(/\u3000/g, " ").replace(/[\uFF01-\uFF5E]/g, function (ch) {
+      return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+    });
+    return t.trim();
+  }
   function encPath(p) { return p.split("/").map(encodeURIComponent).join("/"); }
   function b64Encode(s) { return btoa(unescape(encodeURIComponent(s))); }
   function b64Decode(b) { return decodeURIComponent(escape(atob(b))); }
@@ -216,35 +226,47 @@
      Contents API 提交在本仓库与 git 分支不一致（文件不会部署到 Pages），
      因此所有写入改为触发 publish.yml 工作流, 由 Actions 用 git 提交。 */
 
-  function actionPublish(payloadObj) {
-    return ensureToken().then(function () {
-      var payload = b64Encode(JSON.stringify(payloadObj));
-      var url = "https://api.github.com/repos/" + cfg.repo + "/actions/workflows/publish.yml/dispatches";
-      return retryOnce(function () {
-        return safeFetch(url, {
-          method: "POST",
-          headers: { Authorization: "Bearer " + cfg.token, Accept: "application/vnd.github+json" },
-          body: JSON.stringify({ ref: "main", inputs: { payload: payload } })
-        }).then(function (r) {
-          if (!r.ok) {
-            return r.json().then(function (j) {
-              var e = new Error((j && j.message) || ("HTTP " + r.status));
-              e.status = r.status;
-              if (r.status === 401 || r.status === 403 || r.status === 404) {
-                e.hint = "令牌无效或权限不足：GitHub 令牌需拥有 Contents: Read and write 与 Actions: Read and write 权限，且未被过期/吊销。请站长在 管理后台 → 系统配置 更新写入令牌。";
-              }
-              throw e;
-            });
+  /* 触发 publish.yml（payloadObj 为空文件列表时工作流会以 NO_CHANGES 成功结束, 可用于自检） */
+  function dispatchPayload(token, payloadObj) {
+    var payload = b64Encode(JSON.stringify(payloadObj));
+    var url = "https://api.github.com/repos/" + cfg.repo + "/actions/workflows/publish.yml/dispatches";
+    return retryOnce(function () {
+      return safeFetch(url, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" },
+        body: JSON.stringify({ ref: "main", inputs: { payload: payload } })
+      }).then(function (r) {
+        if (r.ok) return true;
+        return r.json().then(function (j) {
+          var e = new Error((j && j.message) || ("HTTP " + r.status));
+          e.status = r.status;
+          if (r.status === 401 || r.status === 403 || r.status === 404) {
+            e.hint = "令牌无效或权限不足：GitHub 令牌需拥有 Contents: Read and write 与 Actions: Read and write 权限，且未被过期/吊销。请站长在 管理后台 → 系统配置 更新写入令牌。";
           }
-          return waitForRun();
+          throw e;
         });
       });
     });
   }
 
-  function waitForRun() {
+  function actionPublish(payloadObj) {
+    return ensureToken().then(function (tok) {
+      cfg.token = tok;
+      return dispatchPayload(tok, payloadObj).then(function () { return waitForRun(120000); });
+    }).catch(function (e) {
+      /* 用口令解出来的令牌被 GitHub 拒绝(401/403): 清掉本机缓存的口令, 下次重新询问,
+         避免一台设备拿着过期/错误的缓存口令永久失败 */
+      if (e && (e.status === 401 || e.status === 403)) {
+        cfg.token = "";
+        clearPass();
+      }
+      throw e;
+    });
+  }
+
+  function waitForRun(deadlineMs) {
     var url = "https://api.github.com/repos/" + cfg.repo + "/actions/runs?event=workflow_dispatch&branch=main&per_page=1";
-    var deadline = Date.now() + 120000;
+    var deadline = Date.now() + (deadlineMs || 120000);
     var adopted = null;
     return new Promise(function (resolve, reject) {
       function poll() {
@@ -354,34 +376,50 @@
   }
   var PASS_KEY = "gl_editor_pass";
   function getPass() { try { return localStorage.getItem(PASS_KEY); } catch (e) { return null; } }
-  function setPass(p) { try { localStorage.setItem(PASS_KEY, p); } catch (e) { /* 忽略 */ } }
+  function setPass(p) { try { localStorage.setItem(PASS_KEY, p); return true; } catch (e) { return false; } }
   function clearPass() { try { localStorage.removeItem(PASS_KEY); } catch (e) { /* 忽略 */ } }
+
+  /* 用口令解锁令牌: 先按规整后的口令, 再按原样(兼容历史上用带空格/全角口令加密的数据) */
+  function tryUnlock(enc, pass) {
+    if (!enc || !pass) return null;
+    var cands = [normPass(pass)];
+    if (cands[0] !== String(pass)) cands.push(String(pass));
+    for (var i = 0; i < cands.length; i++) {
+      try {
+        var t = decryptToken(enc, cands[i]);
+        if (isValidToken(t)) return { token: t, pass: cands[i] };
+      } catch (e) { /* 换下一个候选 */ }
+    }
+    return null;
+  }
 
   /* 写操作前确保令牌可用; 令牌已加密时要求输入写作口令 */
   function ensureToken() {
     if (cfg.token && isValidToken(cfg.token)) return Promise.resolve(cfg.token);
-    if (!siteConfig.tokenEnc) return Promise.reject(new Error("站点未配置写入令牌"));
+    if (!siteConfig.tokenEnc) return Promise.reject(new Error("站点未配置写入令牌（请联系站长在管理后台配置）"));
     var p = getPass();
     if (p) {
-      try {
-        cfg.token = decryptToken(siteConfig.tokenEnc, p);
-        if (isValidToken(cfg.token)) return Promise.resolve(cfg.token);
-        /* 口令错误导致乱码,清除缓存避免重复失败 */
-        cfg.token = "";
-        clearPass();
-      } catch (e) { /* 口令无效则重试输入 */ }
+      var hit = tryUnlock(siteConfig.tokenEnc, p);
+      if (hit) {
+        cfg.token = hit.token;
+        if (hit.pass !== p) setPass(hit.pass);
+        return Promise.resolve(cfg.token);
+      }
+      /* 缓存口令已对不上云端密文: 清掉, 改为询问, 避免这台设备永久报「口令错误」 */
+      cfg.token = "";
+      clearPass();
     }
     return new Promise(function (resolve, reject) {
-      modal("写作口令", "令牌已加密。请输入站长提供的【写作口令】以继续（注册 / 保存内容通用，本机只需输入一次）：", "解锁", function (val) {
-        if (!val) { reject(new Error("未输入口令")); return; }
-        try {
-          var t = decryptToken(siteConfig.tokenEnc, val);
-          if (!isValidToken(t)) { reject(new Error("口令错误")); return; }
-          cfg.token = t;
-          setPass(val);
-          resolve(t);
-        } catch (e) { reject(new Error("口令错误")); }
-      }, false, true);
+      modal("写作口令", "令牌已加密。请输入站长提供的【写作口令】以继续（注册 / 保存内容通用，本机只需输入一次）。<br><span class=\"dim\">口令区分大小写；建议直接粘贴，空格与全角字符会自动纠正。忘记口令请联系站长。</span>", "解锁", function (val) {
+        var hit2 = val ? tryUnlock(siteConfig.tokenEnc, val) : null;
+        if (!hit2) { reject(new Error("口令错误")); return; }
+        cfg.token = hit2.token;
+        if (!setPass(hit2.pass)) {
+          /* localStorage 被禁(例如在 iframe 内被当作第三方存储限制): 本次可用, 但下次会再问 */
+          toast("本设备无法记住口令，下次还需再输入（建议直接打开创作端口原网址）", true);
+        }
+        resolve(hit2.token);
+      }, false, true, "text");
     });
   }
 
@@ -490,13 +528,24 @@
     return /^[a-z0-9_-]{2,20}$/.test(u);
   }
 
-  function doRegister(u, display, pw, key) {
+  function doRegister(u, display, pw, key, pass) {
     clearAuthError();
     if (!validateUsername(u)) { authError("用户名需为 2-20 位小写字母/数字/_/-"); return; }
     if (!display || display.length > 20) { authError("昵称不能为空且不超过 20 字"); return; }
     if (!pw || pw.length < 6) { authError("密码至少 6 位"); return; }
     if (findUser(u)) { authError("用户名已被占用"); return; }
     if (!siteConfig.site.allowRegister && !key) { authError("站点当前未开放注册，请联系站长"); return; }
+
+    /* 作者在注册表单里直接填写作口令: 先就地校验并缓存, 免得提交后弹窗再出错 */
+    if (pass) {
+      var ur = tryUnlock(siteConfig.tokenEnc, pass);
+      if (!ur) {
+        authError("写作口令不正确，注册未提交。\n> 口令区分大小写，请让站长原样复制给你（粘贴最稳妥，空格/全角字符会自动纠正）。\n> 站长可在 管理后台 → 系统配置 点【验证令牌与口令】确认当前口令。");
+        return;
+      }
+      cfg.token = ur.token;
+      setPass(ur.pass);
+    }
 
     var isFounder = !!(key && siteConfig.setupKey && key === siteConfig.setupKey);
     var hasAdmin = users.some(function (x) { return x.role === "admin"; });
@@ -536,7 +585,7 @@
       if (e && e.hint) {
         hint = "\n> " + e.hint;
       } else if (/口令|未输入|Unlock/i.test(m)) {
-        hint = "\n> 注册需要写入权限：请输入站长提供的【写作口令】（与作者保存内容时输入的同一口令）。不确定口令时请联系站长。";
+        hint = "\n> 注册需要写入权限：请输入站长提供的【写作口令】（与作者保存内容时输入的同一口令）。\n> 口令区分大小写，粘贴最稳妥（空格/全角字符会自动纠正）。仍失败时请站长在 管理后台 → 系统配置 点【验证令牌与口令】。";
       } else if (e.status === 401 || /令牌无效|Bad credentials/i.test(m)) {
         hint = "\n> GitHub 令牌已失效（可能已过期或被吊销）。请站长在 管理后台 → 系统配置 填入新令牌并保存。";
       } else if (e.status === 403 || /权限不足|not accessible|Resource not accessible/i.test(m)) {
@@ -1213,14 +1262,23 @@
 
   /* ---------------- 系统配置 ---------------- */
 
+  function updatePassStatus() {
+    var el = $("#c-pass-status");
+    if (!el) return;
+    var p = getPass();
+    el.textContent = p ? "本机已缓存写作口令（" + p.length + " 个字符）· 其他设备要输入完全相同的口令" : "本机未缓存写作口令";
+  }
+
   function fillConfigForm() {
     $("#c-name").value = siteConfig.site.name;
     $("#c-reg").checked = !!siteConfig.site.allowRegister;
-    $("#c-token").value = siteConfig.token;
+    $("#c-token").value = "";
+    $("#c-token").placeholder = siteConfig.tokenEnc ? "已加密保存（留空=不修改；填入新令牌=更换）" : "github_pat_... 或 ghp_...";
     $("#c-pass").value = getPass() || "";
     $("#c-key").value = siteConfig.setupKey;
     $("#c-repo").value = cfg.repo;
     $("#c-path").value = cfg.path;
+    updatePassStatus();
   }
 
   function saveConfig() {
@@ -1228,7 +1286,8 @@
     siteConfig.site.name = $("#c-name").value.trim() || "GL 层群宇宙";
     siteConfig.site.allowRegister = $("#c-reg").checked;
     var newToken = $("#c-token").value.trim();
-    var pass = $("#c-pass").value.trim();
+    var pass = normPass($("#c-pass").value);
+    if (newToken && !pass) pass = normPass(getPass() || "");
     if (newToken && !pass) {
       res.className = "s-result err";
       res.textContent = "> 请输入写作口令（用于加密令牌）。";
@@ -1252,6 +1311,7 @@
         res.className = "s-result ok";
         res.textContent = "> 配置已保存并提交到 GitHub ✓";
         toast("配置已保存");
+        updatePassStatus();
       }).catch(function (e) {
         res.className = "s-result err";
         res.textContent = "> 保存失败: " + (e.message || e);
@@ -1271,12 +1331,12 @@
 
     if (pass) {
       /* 仅更新写作口令: 必须先能解开现有令牌, 否则静默不生效(曾导致作者拿到错误口令) */
-      var t = decryptToken(siteConfig.tokenEnc, pass);
-      if (isValidToken(t)) {
+      var hit = tryUnlock(siteConfig.tokenEnc, pass);
+      if (hit) {
         /* 栏内口令与当前令牌匹配: 原样重加密(结果不变, 无副作用) */
-        siteConfig.tokenEnc = encryptToken(t, pass);
-        cfg.token = t;
-        setPass(pass);
+        siteConfig.tokenEnc = encryptToken(hit.token, hit.pass);
+        cfg.token = hit.token;
+        setPass(hit.pass);
         doWrite();
         return;
       }
@@ -1289,24 +1349,107 @@
       }
       /* 会话未解锁且新口令解不开现有令牌: 必须索取当前口令 */
       modal("当前写作口令", "修改写作口令需要用【当前】口令解锁令牌（与作者保存内容时使用的口令相同）。请输入当前口令：", "确定", function (old) {
-        var t0 = old ? decryptToken(siteConfig.tokenEnc, old) : "";
-        if (!isValidToken(t0)) {
+        var h0 = old ? tryUnlock(siteConfig.tokenEnc, old) : null;
+        if (!h0) {
           res.className = "s-result err";
           res.textContent = "> 当前口令不正确，未修改写作口令。若已忘记口令，请在 GitHub 重新生成令牌，再在「写入令牌」栏填入新令牌并连同新口令一起保存。";
           return;
         }
-        siteConfig.tokenEnc = encryptToken(t0, pass);
-        cfg.token = t0;
+        siteConfig.tokenEnc = encryptToken(h0.token, pass);
+        cfg.token = h0.token;
         setPass(pass);
         res.className = "s-result";
         res.textContent = "> 写作口令已更新，正在提交配置 ...";
         doWrite();
-      }, false, true);
+      }, false, true, "text");
       return;
     }
 
     /* 未动口令: 直接保存其余配置 */
     doWrite();
+  }
+
+  /* 管理员自助诊断: 验证「写作口令 + 写入令牌」能否真正完成一次写入（空提交, 不改动任何文件） */
+  function verifyTokenAndPass() {
+    var res = $("#c-result");
+    var lines = [];
+    var aborted = false;
+    function show(kind) {
+      res.className = "s-result" + (kind === "err" ? " err" : kind === "ok" ? " ok" : "");
+      res.textContent = lines.join("\n");
+    }
+    function stop(msg, tips) {
+      lines.push("✗ " + msg);
+      if (tips) lines.push("→ " + tips);
+      show("err");
+      aborted = true;
+    }
+    var pass = normPass($("#c-pass").value);
+    var tok = $("#c-token").value.trim();
+    if (tok) {
+      lines.push("· 用输入框里的新令牌验证");
+    } else if (siteConfig.tokenEnc) {
+      var hit = tryUnlock(siteConfig.tokenEnc, pass);
+      if (!hit) {
+        stop("写作口令错误：本机输入的口令解不开云端加密令牌", "把站长本机能用的口令原样复制过来（半角、无首尾空格）；或直接填入新令牌再验证");
+        return;
+      }
+      tok = hit.token;
+      lines.push("✓ 写作口令正确（已解锁云端令牌）");
+    } else {
+      stop("站点还没有配置写入令牌", "请先填入 GitHub 令牌再验证");
+      return;
+    }
+    lines.push("… 正在检查令牌与仓库权限");
+    show();
+    var H = { Authorization: "Bearer " + tok, Accept: "application/vnd.github+json" };
+    function authGet(url) { return safeFetch(url, { headers: H }); }
+
+    authGet("https://api.github.com/repos/" + cfg.repo).then(function (r) {
+      if (r.status === 401) { stop("令牌无效：GitHub 不认识这个令牌（过期 / 吊销 / 粘贴不完整）", "GitHub → Settings → Developer settings → Personal access tokens 重新生成，勾选 repo 与 workflow"); return null; }
+      if (r.status === 403) { stop("令牌无权访问仓库 " + cfg.repo + "（Resource not accessible）", "fine-grained 令牌要在 Repository access 里勾选 " + cfg.repo + "，并给 Contents、Actions 读写权限"); return null; }
+      if (!r.ok) { stop("无法访问仓库 " + cfg.repo + "（HTTP " + r.status + "）", "检查「仓库」栏是否填错"); return null; }
+      lines.push("✓ 令牌有效，可访问仓库 " + cfg.repo);
+      show();
+      return authGet("https://api.github.com/repos/" + cfg.repo + "/contents/" + encPath(cfg.path));
+    }).then(function (r) {
+      if (aborted || r === null) return null;
+      if (r.ok) lines.push("✓ 令牌可读取 content 目录（Contents 权限正常）");
+      else if (r.status === 404) lines.push("△ content 目录读取返回 404（目录还不存在时属正常）");
+      else { stop("令牌读不到 content 目录（HTTP " + r.status + "）", "令牌缺少 Contents 权限"); return null; }
+      lines.push("… 正在真实触发一次发布工作流（空提交，不会改动文件）");
+      show();
+      return dispatchPayload(tok, { files: [], dels: [], message: "chore(gl-universe): 写入令牌自检 by " + auth.u }).then(function () {
+        return waitForRun(90000);
+      });
+    }).then(function () {
+      if (aborted) return;
+      lines.push("✓ 发布工作流运行成功：令牌 → 工作流 → 提交 全链路可用");
+      lines.push("→ 勾选「显示明文」核对口令，再用【复制口令】发给作者");
+      show("ok");
+    }).catch(function (e) {
+      if (aborted || !e) return;
+      if (e.status === 401 || e.status === 403 || e.status === 404) {
+        stop("无法触发发布工作流（HTTP " + e.status + "）", "令牌缺少 Actions: Read and write，或 publish.yml 不在默认分支");
+      } else if (/发布超时/.test(e.message || "")) {
+        lines.push("△ 工作流 90 秒内未完成（网络慢或 GitHub 繁忙），稍后再点一次验证");
+        show();
+      } else {
+        stop(e.message || String(e));
+      }
+    });
+  }
+
+  function clearLocalCache() {
+    clearPass();
+    clearSession();
+    cfg.token = "";
+    if ($("#c-pass")) $("#c-pass").value = "";
+    if ($("#c-token")) $("#c-token").value = "";
+    updatePassStatus();
+    $("#c-result").className = "s-result ok";
+    $("#c-result").textContent = "> 已清除本机缓存的口令与登录状态。刷新页面后需重新登录，本设备需要重新输入写作口令。";
+    toast("本机缓存已清除");
   }
 
   /* ---------------- 我的资料 ---------------- */
@@ -1343,12 +1486,17 @@
   /* ================= 弹窗（支持输入） ================= */
 
   var modalCb = null;
-  function modal(title, msgHtml, okLabel, onOk, danger, withInput) {
+  function modal(title, msgHtml, okLabel, onOk, danger, withInput, inputType) {
     $("#modal-title").textContent = title;
     $("#modal-msg").innerHTML = msgHtml;
     $("#modal-ok").textContent = okLabel || "确认";
     $("#modal-ok").className = "btn" + (danger ? " btn-danger" : " btn-primary");
     var inp = $("#modal-input");
+    /* 写作口令用明文输入框: 能看清输入内容, 也能躲开浏览器把登录密码自动填进来 */
+    inp.type = inputType === "text" ? "text" : "password";
+    inp.spellcheck = false;
+    inp.setAttribute("autocapitalize", "off");
+    inp.placeholder = withInput ? (inputType === "text" ? "粘贴或输入写作口令" : "输入新密码") : "";
     inp.classList.toggle("hidden", !withInput);
     if (withInput) inp.value = "";
     modalCb = onOk || null;
@@ -1381,7 +1529,7 @@
     e.preventDefault();
     var pw = $("#r-p").value;
     if (pw !== $("#r-p2").value) { authError("两次输入的密码不一致"); return; }
-    doRegister($("#r-u").value.trim().toLowerCase(), $("#r-d").value.trim(), pw, $("#r-key").value.trim());
+    doRegister($("#r-u").value.trim().toLowerCase(), $("#r-d").value.trim(), pw, $("#r-key").value.trim(), $("#r-pass").value);
   });
   $("#form-bootstrap").addEventListener("submit", function (e) {
     e.preventDefault();
@@ -1472,6 +1620,25 @@
   });
 
   $("#c-save").addEventListener("click", saveConfig);
+  $("#c-verify").addEventListener("click", verifyTokenAndPass);
+  $("#c-clear").addEventListener("click", clearLocalCache);
+  $("#c-show").addEventListener("change", function () {
+    var t = this.checked ? "text" : "password";
+    $("#c-token").type = t;
+    $("#c-pass").type = t;
+  });
+  $("#c-copy").addEventListener("click", function () {
+    var p = normPass($("#c-pass").value) || normPass(getPass() || "");
+    if (!p) { toast("本机没有缓存口令，请先在上方填写", true); return; }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(p).then(function () { toast("写作口令已复制 ✓"); }, function () { toast("复制失败，请手动选中复制", true); });
+      } else {
+        $("#c-pass").select();
+        toast("已选中，请按 Ctrl+C 复制");
+      }
+    } catch (e) { toast("复制失败，请手动选中复制", true); }
+  });
   $("#c-reset").addEventListener("click", function () {
     cfg = { repo: DEFAULTS.repo, path: DEFAULTS.path, token: siteConfig.token };
     saveMeta();

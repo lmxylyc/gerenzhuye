@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="R.O.R 创作端口 · GL 层群宇宙协作编辑系统">
-<title>R.O.R 创作端口 · GL 协作编辑 v2.0.1</title>
+<title>R.O.R 创作端口 · GL 协作编辑 v2.0.2</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23010402'/%3E%3Ctext x='16' y='23' font-size='18' text-anchor='middle' fill='%2335e07a' font-family='monospace'%3E%3E_%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/editor.css?v=20260902a">
 </head>
@@ -26,7 +26,7 @@
 <main id="view-auth" class="view">
   <div class="auth-box">
     <div class="auth-brand mono">R.O.R <span class="cursor-blink">_</span></div>
-    <div class="auth-sub mono dim">创作端口 · GL 层群宇宙协作编辑 · build 20260831e</div>
+    <div class="auth-sub mono dim">创作端口 · GL 层群宇宙协作编辑 · build 20261204a</div>
     <div id="auth-status" class="auth-status mono dim">> 正在连接业力场 ...</div>
 
     <div class="auth-tabs mono">
@@ -64,6 +64,11 @@
       <div class="fgroup">
         <label class="flabel mono" for="r-p2">确认密码</label>
         <input id="r-p2" class="finput mono" type="password" autocomplete="new-password" placeholder="••••••••">
+      </div>
+      <div class="fgroup">
+        <label class="flabel mono" for="r-pass">写作口令（可选，站长提供）</label>
+        <input id="r-pass" class="finput mono" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴或输入，填了本机就记住">
+        <div class="fhelp mono dim">解锁云端写入令牌用，区分大小写；粘贴最稳妥（空格/全角字符会自动纠正）。留空则提交时再询问。</div>
       </div>
       <div class="fgroup">
         <label class="flabel mono" for="r-key">设立密钥（可选，站长专用）</label>
@@ -228,12 +233,19 @@
     <div class="fgroup">
       <label class="flabel mono" for="c-token">写入令牌（content/ 目录权限）</label>
       <input id="c-token" class="finput mono" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <div class="fhelp mono dim">以「写作口令」加密后存入 site-config.json。令牌需 <b>Contents</b> 与 <b>Actions</b> 读写权限。</div>
+      <div class="fhelp mono dim">以「写作口令」加密后存入 site-config.json。令牌需 <b>Contents</b> 与 <b>Actions</b> 读写权限。留空=不修改。</div>
     </div>
     <div class="fgroup">
       <label class="flabel mono" for="c-pass">写作口令（加密/解锁令牌用，仅存本机）</label>
       <input id="c-pass" class="finput mono" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="如: gl-2026">
-      <div class="fhelp mono dim">作者在各自设备上输入此口令后即可保存内容。可随时改。</div>
+      <div id="c-pass-status" class="fhelp mono dim">本机未缓存写作口令</div>
+      <label class="switch mono"><input id="c-show" type="checkbox"> 显示明文（核对 / 发给作者时用）</label>
+      <div class="btn-row">
+        <button id="c-verify" type="button" class="btn btn-ghost mono">验证令牌与口令</button>
+        <button id="c-copy" type="button" class="btn btn-ghost mono">复制口令</button>
+        <button id="c-clear" type="button" class="btn btn-ghost mono">清除本机缓存</button>
+      </div>
+      <div class="fhelp mono dim">其他设备报「口令错误」时：勾选显示明文核对，再点【验证令牌与口令】确认能真正写入，然后用【复制口令】把口令发给作者。</div>
     </div>
     <div class="fgroup">
       <label class="flabel mono" for="c-key">设立密钥（注册站长专用，用后请清空）</label>
@@ -307,6 +319,6 @@
 <script src="../js/sha256.js?v=20260902a"></script>
 <script src="../js/md.js?v=20260902a"></script>
 <script src="../js/pagemaker.js?v=20260902a"></script>
-<script src="js/editor.js?v=20260902a"></script>
+<script src="js/editor.js?v=20261204a"></script>
 </body>
 </html>
