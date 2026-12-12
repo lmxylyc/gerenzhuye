@@ -15,7 +15,7 @@
       "salt": "zRKcI6vAcJpJxo25",
       "hash": "5da2f3509e60843bf27dab922e8532b1da8a84495d9bb152bbc6fc314cfcf78a",
       "display": "妍",
-      "bio": "",
+      "bio": "欢迎来到GL",
       "role": "admin",
       "joined": "2026-08-30"
     },
@@ -27,6 +27,24 @@
       "bio": "",
       "role": "author",
       "joined": "2026-08-30"
+    },
+    {
+      "u": "nierui0819",
+      "salt": "Qun9Tud4cjfLdyOf",
+      "hash": "ee7481c25f5c2349c3d9e46439cc8d25427164c9eed06ce6ce475c20e60e9faf",
+      "display": "龟王出世",
+      "bio": "",
+      "role": "author",
+      "joined": "2026-12-07"
+    },
+    {
+      "u": "jingshui",
+      "salt": "0djJ3HTCbC1RmWG6",
+      "hash": "4deeaf3f929da6def69ccc67ca5253450decbece80e9bdb503252157119a9160",
+      "display": "静水",
+      "bio": "",
+      "role": "author",
+      "joined": "2026-12-07"
     }
   ]
 }
